@@ -14,95 +14,166 @@ user-invocable: true
 
 # Rustdocs — Rust Crate Documentation
 
-Answer questions about any published Rust crate with the rustdocs binary (project rustdocs-mcp, installable via cargo install --git https://github.com/JLFN/rustdocs-mcp). It reads two public data sources: the crates.io HTTP API for search, metadata, versions, and dependencies, and docs.rs rustdoc JSON for the full structured API surface of a crate.
+Reaches published Rust crate data through the rustdocs-mcp binary at
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp: crates.io for search, metadata,
+versions and dependencies; docs.rs rustdoc JSON for items, signatures,
+methods, trait impls and module contents; static.crates.io for raw source.
+Every MCP tool also runs as a one-shot subcommand that prints the same JSON,
+so the CLI is the default route and MCP stdio over the same binary is the
+transport for MCP clients.
 
-## Primary route: the native CLI
+## Commands
 
-The binary runs every tool as a one-shot subcommand and prints the same JSON the MCP tool returns. Prefer it: no MCP handshake, no server to start, and the result pipes into jq.
+```console
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp --help
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp search-crates 'json parser' --limit 5
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp crate-metadata serde
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp list-versions serde
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp resolve-version tokio 1.0
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp dependencies serde_json --version 1.0.140
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp get-item axum axum::Router
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp list-module axum axum::routing
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp list-methods serde_json Value
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp list-impls serde_json Value
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp search-items serde 'Serialize'
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp get-source serde src/lib.rs
+mcp-call rustdocs --list
+mcp-call rustdocs --describe rustdocs_get_item
+mcp-call rustdocs rustdocs_resolve_version '{"krate":"tokio","req":"1.0"}'
+```
 
-    rustdocs-mcp --help
-    rustdocs-mcp crate-metadata serde
-    rustdocs-mcp resolve-version tokio 1.0
-    rustdocs-mcp get-item axum axum::Router
-    rustdocs-mcp list-methods serde_json Value
-    rustdocs-mcp search-items serde 'Serialize'
-    rustdocs-mcp get-source serde src/lib.rs
+Add /data/rustdocs-mcp-rs/bin to PATH to drop the absolute prefix. With no
+subcommand the binary speaks MCP over stdio and is the registered server
+command; it never serves a tool call from the terminal in that mode.
 
-Subcommands: search-crates (query, --limit), crate-metadata (name), list-versions (name), resolve-version (krate, req), dependencies (krate, --version), get-item (krate, path, --version), list-module (krate, module, --version), list-methods (krate, type, --version), list-impls (krate, type, --version), search-items (krate, query, --version, --limit), get-source (krate, path, --version). Omit --version for the latest non-yanked release. A tool failure prints a JSON error field and still exits 0.
+## Subcommands
 
-The binary is installed at ~/.local/bin/rustdocs-mcp when present; otherwise build it with the rust-build skill (the release binary lands in the project's bin/).
+Each subcommand is one tool handler. `--version` takes a concrete version such
+as 1.0.140 and 404s when that version has no rustdoc JSON. Omit `--version`
+for the latest non-yanked release. A range such as 1.0 or ^1 is not resolved
+locally: it is passed to docs.rs, which 302-redirects the range to the newest
+matching build, so the version echoed in the payload is the request string,
+not the version that answered. Run resolve-version first and pass its output
+when the answer must name a specific version.
 
-## Fallback: mcp-call when the binary is unavailable
+| Subcommand | Arguments | Returns |
+| --- | --- | --- |
+| search-crates | QUERY, --limit (default 10, capped 25) | crates.io hits: name, max_version, downloads, links |
+| crate-metadata | NAME | latest version, downloads, description, keywords, categories, dates |
+| list-versions | NAME | every version, newest first, with yanked, downloads, created_at, rust_version |
+| resolve-version | KRATE, REQ (default *) | concrete non-yanked version for a semver requirement |
+| dependencies | KRATE, --version | crate_id, req, optional, default_features, features, kind, target |
+| get-item | KRATE, PATH, --version | resolved_path, kind, signature, docs, span, module_items |
+| list-module | KRATE, MODULE, --version | items with name, kind, path, doc snippet |
+| list-methods | KRATE, TYPE_NAME, --version | inherent methods with signature and doc snippet |
+| list-impls | KRATE, TYPE_NAME, --version | trait, generics, negative, synthetic, provided_methods |
+| search-items | KRATE, QUERY, --version, --limit (default 30, capped 100) | matches with name, kind, path, doc snippet |
+| get-source | KRATE, PATH, --version | source text, truncated flag at 20000 chars |
 
-If the binary is missing, reach the same handlers through the MCP client: mcp-call rustdocs rustdocs_<name> '<json>' (see the On-demand section at the end of this skill).
+The matching MCP tools are rustdocs_<subcommand with underscores>, for
+example rustdocs_get_item.
 
-## When to Use
+## Procedure
 
-- "What is the latest version of X?" / "does version Y exist?" / "is X ready?"
-- "How do I use X?" / "what methods does X have?" / "show me the signature of X::Y"
-- "Which traits does X implement?" / "is X Send/Sync?"
-- "What is in module X?" / "find the item Y in crate X"
-- "What does crate X depend on?" / "show me the source of X"
-- Any build or integration question that needs a crate's real API, not guesses.
+1. Choose the route. Run the subcommand for every lookup; it needs no
+   handshake and no session.
+2. Run mcp-call only when an MCP client needs the call framed as MCP. It
+   starts the same binary from the config.toml command and is not a rescue
+   for a missing binary: both routes fail together.
+3. Pin the version. Omit --version for the newest release. For a requirement
+   such as 1.0, ^1.5 or >=1, <2, run resolve-version first and pass the
+   returned version string to the other subcommands.
+4. Orient on an unfamiliar crate. Run crate-metadata for links and the latest
+   version, then get-item on the crate root (get-item serde serde) or a known
+   path.
+5. Drill in. Run list-module for a module's contents, list-methods and
+   list-impls for a type, search-items to find a name inside a crate,
+   get-source for the implementation, dependencies for the dependency tree.
+6. Parse the JSON. A tool-level failure still exits 0 and prints an object
+   with an error field, so read that field before trusting exit status; clap
+   usage errors exit 2 with a message on stderr. Pipe to jq for field
+   selection.
+7. Report the version that answered. Payloads carry the version used, but a
+   range passed to --version is echoed unchanged while docs.rs answers for the
+   newest match. Cite the version only when it came from resolve-version or
+   was passed as a concrete MAJOR.MINOR.PATCH.
 
-## The Tools
+## Verification
 
-Each entry is a native CLI subcommand (see above) and an equivalent MCP tool.
+Run the version resolver and confirm a concrete version comes back with exit
+0:
 
-1. rustdocs_search_crates — search crates.io by query (name, description, keywords). Use to discover crates or check one exists.
-2. rustdocs_crate_metadata — one crate's metadata: latest version, downloads, description, docs/repository/homepage links.
-3. rustdocs_list_versions — every published version with yanked status, downloads, release date, MSRV.
-4. rustdocs_resolve_version — resolve a semver requirement ("*", "1.2.3", "^1.5", ">=1, <2") to a concrete non-yanked version.
-5. rustdocs_dependencies — dependency list of a version: req, optional, features, kind, target.
-6. rustdocs_get_item — one item at a path ("axum::Router"): resolved path, kind, one-line signature, full doc text, source location, module contents if it is a module. Re-exports are followed.
-7. rustdocs_list_module — items directly inside a module path, with kinds and doc snippets.
-8. rustdocs_list_methods — inherent methods of a type, with signatures and doc snippets.
-9. rustdocs_list_impls — trait implementations of a type, with impl generics, negative/synthetic flags, and provided methods.
-10. rustdocs_search_items — case-insensitive substring search over item names inside a crate.
-11. rustdocs_get_source — a raw source file from the crate archive (path relative to crate root, e.g. "src/lib.rs", "Cargo.toml").
+```console
+/data/rustdocs-mcp-rs/bin/rustdocs-mcp resolve-version tokio 1.0
+{"crate":"tokio","requirement":"1.0","version":"1.54.1"}
+```
 
-## Workflow
+The version number moves with releases; the shape and the exit code do not.
+Confirm the binary is the registered server with:
 
-1. Pin the version. Omit the version argument to use the latest non-yanked release; pass a concrete "MAJOR.MINOR.PATCH" to pin. For a semver requirement, call rustdocs_resolve_version first and pass the returned version.
-2. Orient. For an unfamiliar crate: rustdocs_search_crates or rustdocs_crate_metadata, then rustdocs_get_item on the crate root or a known path.
-3. Drill in. rustdocs_list_module to explore a module, rustdocs_list_methods and rustdocs_list_impls for a type, rustdocs_search_items to locate something by name, rustdocs_get_source for the implementation, rustdocs_dependencies for the dependency tree.
+```console
+open-grok mcp list --json | jq '.[] | select(.name=="rustdocs")'
+```
 
-## Rules
+Expect scope "user", a command path ending in bin/rustdocs-mcp, and enabled
+false, which is the required state; do not change it. Confirm the tool
+surface without starting a session:
 
-- Paths take the form "crate::mod::Item" ("axum::Router"). Re-export paths are accepted and resolved to the canonical item.
-- The first call for a crate@version downloads the rustdoc JSON (a few megabytes) and takes a moment; later calls for the same version are served from an in-memory cache.
-- Crates whose docs.rs build predates rustdoc JSON will 404 or fail to parse with a clear error; report that to the user rather than guessing.
-- For crates checked out locally on this machine (under /data), read the local source directly instead of the CLI; rustdocs is for published crates.
-- If the binary is missing, check the registration with: open-grok mcp doctor rustdocs.
+```console
+mcp-call rustdocs --list
+```
 
-## Related Rust Skills
+Expect eleven tools, rustdocs_search_crates through rustdocs_get_source.
 
-Several Rust skills exist on this machine; route to the right one:
+## Failure Handling
 
-- rust-build: build any Rust project with the standard /data/build builder (release binary into bin/).
-- crates-io: publish, yank, and manage this machine's crates on crates.io (cargo publish). User-invocable only: read /home/leandro/.opengrok/skills/crates-io/SKILL.md.
-- repo-docs: standard repo layout, README template, and badges for any Rust repository.
-- rust-env: install, update, or verify the Rust toolchain (rustup, rustc, cargo) and system build dependencies.
-- rust-dev-standards: quality baseline, CI pipeline, and linting rules when writing, reviewing, or editing Rust code.
-- develop-open-grok: building or changing the open-grok checkout specifically (repo-level skill).
+- Exit 127 or "No such file or directory": the binary path is wrong. Check
+  ls -la /data/rustdocs-mcp-rs/bin/rustdocs-mcp and rebuild with the rust-build
+  skill when it is absent.
+- Exit 2 with "unrecognized subcommand" or "missing required argument": a
+  usage error. Read the same subcommand with --help and resend.
+- Exit 2 with "tool not found" from mcp-call: wrong MCP tool name. Take the
+  exact name from mcp-call rustdocs --list.
+- "MCP server 'rustdocs' not found" from open-grok mcp doctor: doctor reports
+  this for every configured server on this machine and exits 1, so it is not
+  evidence of a missing registration. Read the registration from
+  open-grok mcp list --json instead.
+- HTTP 404 from https://crates.io/api/v1/crates/NAME: the crate name is
+  wrong or unpublished. Confirm the spelling with search-crates.
+- docs.rs returned HTTP 404 for .../json.zst: that version has no rustdoc
+  JSON. Check list-versions for a published version, run resolve-version, or
+  use get-source, which reads the crate archive instead.
+- cannot parse rustdoc JSON or a format_version mismatch: the docs.rs build
+  predates the supported format. Fall back to get-source for that version.
+- item not found: the path does not resolve. Run search-items with the last
+  path segment, then resend the canonical path.
+- ambiguous path: the error carries a candidates array. Rerun get-item with a
+  full crate::mod::Name path from the candidates.
+- file not found in NAME-VERSION.crate: the path is not in the archive.
+  Paths are relative to the crate root, for example src/lib.rs or
+  examples/hello.rs.
+- invalid semver requirement: resolve-version rejected the string. Use a
+  concrete version, *, latest, newest, or a valid cargo requirement.
 
-rustdocs is only for questions about published crates (versions, APIs, docs, source). For building, publishing, toolchain, or code-quality work, use the matching skill above instead.
+## Notes That Change Behaviour
 
-## Example
+- Each subcommand is a fresh process, and the rustdoc cache is a per-process
+  map (src/docs_rs.rs, load_rustdoc, keyed krate@version), so every CLI
+  invocation downloads the rustdoc JSON again. Measured on this machine for
+  serde: 0.27s to 0.74s per call, 119 KiB compressed and 3.3 MiB decompressed
+  per download; axum was 242 KiB compressed and 5.3 MiB decompressed. The
+  cache serves repeated calls inside one stdio server session and never two
+  CLI invocations.
+- A path that resolves only by name returns fuzzy_match true alongside the
+  canonical resolved_path; cite resolved_path.
+- For a crate checked out under /data, read that working tree directly.
+  rustdocs answers for published crates only.
 
-User: "What is the latest axum version and how do I add a route?"
-Flow: rustdocs-mcp resolve-version axum for the version, rustdocs-mcp get-item axum axum::Router for the type, rustdocs-mcp list-methods axum axum::Router for route/nest/layer/with_state signatures.
+## Related Skills
 
-## On-demand use when the server is not loaded
-
-This server may be disabled in ~/.opengrok/config.toml. To use one tool
-without loading it into a session, run it through the one-shot client:
-
-    mcp-call rustdocs --list
-    mcp-call rustdocs --describe <tool>
-    mcp-call rustdocs <tool> '{"arg":"value"}'
-
-Each call starts the server, performs the MCP handshake, runs one request,
-and exits; nothing stays resident. See the mcp-call skill for flags, exit
-codes, and limits. The native CLI is the faster route whenever the binary is
-installed; this is the fallback.
+- rust-build: build this project with the shared builder; the release binary
+  lands in bin/.
+- crates-io: publish, yank, and manage this machine's crates on crates.io.
+- repo-docs: repository layout, README template, and badges.
+- rust-env: install, update, or verify the Rust toolchain.
+- rust-dev-standards: lint, CI, and quality rules when editing Rust code.
