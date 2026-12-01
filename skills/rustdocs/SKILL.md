@@ -160,8 +160,9 @@ Expect eleven tools, rustdocs_search_crates through rustdocs_get_source.
 - Each subcommand is a fresh process, and the rustdoc cache is a per-process
   map (src/docs_rs.rs, load_rustdoc, keyed krate@version), so every CLI
   invocation downloads the rustdoc JSON again. Measured on this machine for
-  serde: 0.27s to 0.74s per call, 119 KiB compressed and 3.3 MiB decompressed
-  per download; axum was 242 KiB compressed and 5.3 MiB decompressed. The
+  serde: about 1.0 s per call, 117 KiB compressed and 3.2 MiB decompressed
+  per download; axum 0.8.9: 0.3 s to 0.9 s, 236 KiB compressed and 5.1 MiB
+  decompressed. The
   cache serves repeated calls inside one stdio server session and never two
   CLI invocations.
 - A path that resolves only by name returns fuzzy_match true alongside the
