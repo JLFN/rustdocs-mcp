@@ -3,3 +3,10 @@
 
 # Built binaries (use the standard builder: /data/build/linux/build.sh -p .)
 /bin
+
+# Session handoff (hook-managed, never committed)
+/rustdocs-mcp-rs-handoff.md
+
+# Code and graph indexes (regenerable build output)
+/.callgraph-index.bin
+/graphify-rs-out/

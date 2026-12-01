@@ -31,6 +31,8 @@ is the latest axum", "how do I use `axum::Router`", "does `Value` implement
   (`src/lib.rs`, `Cargo.toml`, examples) without downloading the repository.
 - **Caching** — rustdoc JSON is fetched once per crate@version and served
   from memory afterwards.
+- **Native CLI** — every tool is also a one-shot subcommand, so a shell,
+  script, or agent can query crates without an MCP client.
 
 ## Installation
 
@@ -92,6 +94,37 @@ Resolving the latest axum, inspecting `Router`, and listing its methods:
 3. `rustdocs_list_methods(krate: "axum", path: "axum::Router")` — returns
    `route`, `nest`, `merge`, `layer`, `fallback`, `with_state`, and more, each
    with its real signature.
+
+## Command line
+
+With no subcommand the binary speaks MCP over stdio, so existing client
+registrations keep working unchanged. Passing a subcommand runs one tool and
+prints its result, then exits:
+
+```console
+rustdocs-mcp                            # MCP server over stdio (default)
+rustdocs-mcp --help                     # list the subcommands
+rustdocs-mcp crate-metadata serde       # JSON metadata for one crate
+rustdocs-mcp resolve-version tokio 1.0  # resolve a semver requirement
+```
+
+| Subcommand | Arguments | Answers |
+| --- | --- | --- |
+| `search-crates` | `<QUERY> [--limit N]` | Which crates match a query? |
+| `crate-metadata` | `<NAME>` | What is this crate? |
+| `list-versions` | `<NAME>` | What versions exist? |
+| `resolve-version` | `<KRATE> [REQ]` | Which concrete version satisfies a requirement? |
+| `dependencies` | `<KRATE> [--version V]` | What does this version depend on? |
+| `get-item` | `<KRATE> <PATH> [--version V]` | Show me this item's signature, docs, and location. |
+| `list-module` | `<KRATE> <MODULE> [--version V]` | What is inside this module? |
+| `list-methods` | `<KRATE> <TYPE> [--version V]` | What methods does this type have? |
+| `list-impls` | `<KRATE> <TYPE> [--version V]` | Which traits does this type implement? |
+| `search-items` | `<KRATE> <QUERY> [--version V] [--limit N]` | Find items by name inside a crate. |
+| `get-source` | `<KRATE> <PATH> [--version V]` | Show me the raw source of a file. |
+
+The subcommands call the same handlers as the MCP tools and print the same
+JSON, so a result can be piped straight into `jq`. A failing tool prints its
+`error` field and exits 0; the CLI never turns a tool error into a crash.
 
 ## Development
 

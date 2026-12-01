@@ -27,7 +27,7 @@ use anyhow::Result;
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ServerCapabilities, ServerInfo},
+    model::{ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
     transport::stdio,
     ServiceExt,
@@ -434,8 +434,8 @@ impl RustdocsServer {
 
 #[tool_handler]
 impl ServerHandler for RustdocsServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "Rust crate documentation server backed by crates.io and docs.rs rustdoc JSON. \
              Typical flow: rustdocs_resolve_version to pin a version, then rustdocs_get_item \
              for a path like 'axum::Router', rustdocs_list_methods / rustdocs_list_impls for a \
@@ -450,9 +450,218 @@ fn err_json(e: &anyhow::Error) -> String {
     serde_json::json!({ "error": e.to_string() }).to_string()
 }
 
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+/// One-shot CLI over the same handlers the MCP server exposes. With no
+/// subcommand the binary serves MCP over stdio, so existing registrations are
+/// unchanged.
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "rustdocs-mcp",
+    version,
+    about = "Rust crate documentation: MCP server (no subcommand) or one-shot CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<CliCommand>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum CliCommand {
+    /// Search the crates.io registry
+    SearchCrates {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: u32,
+    },
+    /// Metadata for one crate
+    CrateMetadata { name: String },
+    /// All published versions of a crate
+    ListVersions { name: String },
+    /// Resolve a semver requirement to a concrete version
+    ResolveVersion {
+        krate: String,
+        #[arg(default_value = "*")]
+        req: String,
+    },
+    /// Dependencies of one crate version
+    Dependencies {
+        krate: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Item at a path, with signature and docs
+    GetItem {
+        krate: String,
+        path: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Items inside a module
+    ListModule {
+        krate: String,
+        module: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Inherent methods of a type
+    ListMethods {
+        krate: String,
+        type_name: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Trait implementations of a type
+    ListImpls {
+        krate: String,
+        type_name: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Substring search over item names
+    SearchItems {
+        krate: String,
+        query: String,
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: u32,
+    },
+    /// Raw source file from docs.rs
+    GetSource {
+        krate: String,
+        path: String,
+        #[arg(long)]
+        version: Option<String>,
+    },
+}
+
+async fn run_cli(server: &RustdocsServer, command: CliCommand) -> String {
+    match command {
+        CliCommand::SearchCrates { query, limit } => {
+            server
+                .rustdocs_search_crates(Parameters(SearchCratesRequest {
+                    q: query,
+                    limit: Some(limit),
+                }))
+                .await
+        }
+        CliCommand::CrateMetadata { name } => {
+            server
+                .rustdocs_crate_metadata(Parameters(CrateRequest { name }))
+                .await
+        }
+        CliCommand::ListVersions { name } => {
+            server
+                .rustdocs_list_versions(Parameters(CrateRequest { name }))
+                .await
+        }
+        CliCommand::ResolveVersion { krate, req } => {
+            server
+                .rustdocs_resolve_version(Parameters(VersionRequest {
+                    krate,
+                    req: Some(req),
+                }))
+                .await
+        }
+        CliCommand::Dependencies { krate, version } => {
+            server
+                .rustdocs_dependencies(Parameters(DepsRequest { krate, version }))
+                .await
+        }
+        CliCommand::GetItem {
+            krate,
+            path,
+            version,
+        } => {
+            server
+                .rustdocs_get_item(Parameters(ItemPathRequest {
+                    krate,
+                    version,
+                    path,
+                }))
+                .await
+        }
+        CliCommand::ListModule {
+            krate,
+            module,
+            version,
+        } => {
+            server
+                .rustdocs_list_module(Parameters(ItemPathRequest {
+                    krate,
+                    version,
+                    path: module,
+                }))
+                .await
+        }
+        CliCommand::ListMethods {
+            krate,
+            type_name,
+            version,
+        } => {
+            server
+                .rustdocs_list_methods(Parameters(ItemPathRequest {
+                    krate,
+                    version,
+                    path: type_name,
+                }))
+                .await
+        }
+        CliCommand::ListImpls {
+            krate,
+            type_name,
+            version,
+        } => {
+            server
+                .rustdocs_list_impls(Parameters(ItemPathRequest {
+                    krate,
+                    version,
+                    path: type_name,
+                }))
+                .await
+        }
+        CliCommand::SearchItems {
+            krate,
+            query,
+            version,
+            limit,
+        } => {
+            server
+                .rustdocs_search_items(Parameters(SearchItemsRequest {
+                    krate,
+                    version,
+                    query,
+                    limit: Some(limit),
+                }))
+                .await
+        }
+        CliCommand::GetSource {
+            krate,
+            path,
+            version,
+        } => {
+            server
+                .rustdocs_get_source(Parameters(SourceRequest {
+                    krate,
+                    version,
+                    path,
+                }))
+                .await
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let cli = <Cli as clap::Parser>::parse();
     let service = RustdocsServer::new();
+    if let Some(command) = cli.command {
+        println!("{}", run_cli(&service, command).await);
+        return Ok(());
+    }
     let running = service.serve(stdio()).await?;
     running.waiting().await?;
     Ok(())

@@ -14,10 +14,11 @@ categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rmcp = { version = "3.1.0", features = ["transport-io"] }
-rustdoc-types = "0.60"
+rustdoc-types = "0.61"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
